@@ -43,14 +43,15 @@ def test_a_timeout_then_a_server_error_are_retried(monkeypatch):
     assert waits == [5, 20]  # a longer pause each time
 
 
-def test_gives_up_after_four_tries_and_raises_the_last_error(monkeypatch):
+def test_gives_up_after_six_tries_and_raises_the_last_error(monkeypatch):
     calls = []
-    monkeypatch.setattr(web.requests, "get", fake_get([requests.Timeout("slow")] * 4, calls))
+    tries = len(web.WAITS) + 1  # the first try, then one per wait: six
+    monkeypatch.setattr(web.requests, "get", fake_get([requests.Timeout("slow")] * tries, calls))
     monkeypatch.setattr(web.time, "sleep", lambda seconds: None)
 
     with pytest.raises(requests.Timeout):
         web.get("https://example.test/file")
-    assert len(calls) == 4
+    assert len(calls) == tries == 6
 
 
 def test_a_missing_page_is_not_retried(monkeypatch):
