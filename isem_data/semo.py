@@ -158,11 +158,18 @@ def parse_orders(text: str) -> pd.DataFrame:
     return df.dropna().reset_index(drop=True)
 
 
-def list_files(files: str = DAY_AHEAD_FILES) -> dict[date, str]:
+# How far before `since` a listing reads, for files published late or re-run (BM reports
+# come up to four days after the day they cover).
+LISTING_MARGIN = timedelta(days=7)
+
+
+def list_files(files: str = DAY_AHEAD_FILES, since: date | None = None) -> dict[date, str]:
     """Ask SEMO which files exist whose names start with `files`: {day: file name}.
 
-    The default is the day-ahead results files. The list comes back a page at a
-    time (about 4 pages for a year of day-ahead files).
+    The default is the day-ahead results files. The list comes back a page at a time,
+    newest first. With `since`, it stops once a page reaches more than a week before
+    `since`, so a daily download asks for one page instead of every page back to the
+    start (SEMO's site sometimes fails on the deeper pages: HTTP 500 on 11 Dec 2026).
     Each item looks like:
     {"ResourceName": "MarketResult_SEM-DA_PWR-MRC-D+1_20261101110000_...csv",
      "Date": "2026-11-02T11:00:00", ...}   <- Date is the delivery (or trading) day
@@ -172,17 +179,21 @@ def list_files(files: str = DAY_AHEAD_FILES) -> dict[date, str]:
     while True:
         params = {
             "ResourceName": files,
-            "sort_by": "PublishTime",  # oldest first, so if a day ever has two files
-            "order_by": "ASC",  # (a re-run), the newer one overwrites the older below
+            "sort_by": "PublishTime",  # newest first, so if a day ever has two files
+            "order_by": "DESC",  # (a re-run), the newer one is seen first and kept
             "page_size": 100,
             "page": page,
         }
         response = web.get(LIST_URL, params=params, timeout=60)
         answer = response.json()
+        days = []
         for item in answer["items"]:
             day = date.fromisoformat(item["Date"][:10])
-            names[day] = item["ResourceName"]
+            names.setdefault(day, item["ResourceName"])
+            days.append(day)
         if page >= answer["pagination"]["totalPages"]:
+            return names
+        if since is not None and days and min(days) < since - LISTING_MARGIN:
             return names
         page += 1
 
@@ -212,7 +223,7 @@ def fetch(
     if start > end:
         raise ValueError(f"start must be on or before end (got start={start}, end={end})")
 
-    names = list_files(files)
+    names = list_files(files, since=start)
     frames = []
     day = start
     while day <= end:

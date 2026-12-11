@@ -129,6 +129,25 @@ def test_list_files_reads_every_page(monkeypatch):
     }
 
 
+def test_list_files_stops_paging_once_it_is_well_before_since(monkeypatch):
+    pages = {
+        1: listing_page([("2026-12-10", "d10.csv"), ("2026-12-09", "d09.csv")], 5),
+        2: listing_page([("2026-12-01", "d01.csv"), ("2026-11-20", "n20.csv")], 5),
+        3: listing_page([("2026-11-19", "n19.csv")], 5),
+    }
+    asked = []
+
+    def fake_get(url, params, timeout):
+        asked.append(params["page"])
+        assert params["order_by"] == "DESC"
+        return FakeResponse(pages[params["page"]])
+
+    monkeypatch.setattr(web.requests, "get", fake_get)
+    names = semo.list_files(since=date(2026, 12, 8))
+    assert asked == [1, 2]  # page 2 reaches 20 Nov, more than a week before 8 Dec
+    assert names[date(2026, 12, 10)] == "d10.csv"
+
+
 def test_list_files_asks_for_the_requested_report(monkeypatch):
     asked_for = []
 
@@ -144,8 +163,8 @@ def test_list_files_asks_for_the_requested_report(monkeypatch):
 
 
 def test_list_files_keeps_the_newer_file_when_a_day_has_two(monkeypatch):
-    # The list is requested oldest first, so a re-run for the same day comes later.
-    page = listing_page([("2026-11-02", "first_run.csv"), ("2026-11-02", "re_run.csv")], 1)
+    # The list is requested newest first, so a re-run for the same day comes first.
+    page = listing_page([("2026-11-02", "re_run.csv"), ("2026-11-02", "first_run.csv")], 1)
     monkeypatch.setattr(web.requests, "get", lambda url, params, timeout: FakeResponse(page))
 
     assert semo.list_files() == {date(2026, 11, 2): "re_run.csv"}
@@ -158,7 +177,9 @@ def test_fetch_downloads_each_day_and_warns_about_missing_ones(monkeypatch, caps
         downloaded.append(name)
         return FIXTURE.read_text()
 
-    monkeypatch.setattr(semo, "list_files", lambda files: {date(2026, 11, 2): "nov2.csv"})
+    monkeypatch.setattr(
+        semo, "list_files", lambda files, since=None: {date(2026, 11, 2): "nov2.csv"}
+    )
     monkeypatch.setattr(semo, "download", fake_download)
     monkeypatch.setattr(semo.time, "sleep", lambda seconds: None)
 
@@ -170,7 +191,7 @@ def test_fetch_downloads_each_day_and_warns_about_missing_ones(monkeypatch, caps
 
 
 def test_fetch_with_no_files_gives_an_empty_table(monkeypatch):
-    monkeypatch.setattr(semo, "list_files", lambda files: {})
+    monkeypatch.setattr(semo, "list_files", lambda files, since=None: {})
     df = semo.fetch(date(2026, 11, 2), date(2026, 11, 2))
     assert df.empty
     assert list(df.columns) == semo.COLUMNS
@@ -225,7 +246,9 @@ def test_each_parser_reads_only_its_own_part_of_the_file():
 
 
 def test_fetch_can_read_orders_instead_of_prices(monkeypatch):
-    monkeypatch.setattr(semo, "list_files", lambda files: {date(2026, 11, 2): "nov2.csv"})
+    monkeypatch.setattr(
+        semo, "list_files", lambda files, since=None: {date(2026, 11, 2): "nov2.csv"}
+    )
     monkeypatch.setattr(semo, "download", lambda name: ORDERS_FIXTURE.read_text())
     monkeypatch.setattr(semo.time, "sleep", lambda seconds: None)
 
