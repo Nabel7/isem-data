@@ -35,15 +35,17 @@ COLUMNS = ["published_utc", "timestamp_utc", "unit", "participant", "region", "f
 KEY = ["published_utc", "timestamp_utc", "unit"]
 
 
-def list_publications(files: str = FILES) -> pd.DataFrame:
-    """Every version SEMO lists: file name, trading day and publish time, oldest first."""
+def list_publications(files: str = FILES, since: date | None = None) -> pd.DataFrame:
+    """Every version SEMO lists: file name, trading day and publish time, oldest first.
+    The list is read newest first; with `since`, it stops once a page reaches more than
+    a week before `since` (see semo.list_files)."""
     rows = []
     page = 1
     while True:
         params = {
             "ResourceName": files,
             "sort_by": "PublishTime",
-            "order_by": "ASC",
+            "order_by": "DESC",
             "page_size": 100,
             "page": page,
         }
@@ -57,8 +59,13 @@ def list_publications(files: str = FILES) -> pd.DataFrame:
                     "published_utc": pd.Timestamp(item["PublishTime"], tz="UTC"),
                 }
             )
-        if page >= answer["pagination"]["totalPages"]:
-            return pd.DataFrame(rows, columns=["name", "day", "published_utc"])
+        page_days = [date.fromisoformat(item["Date"][:10]) for item in answer["items"]]
+        done = page >= answer["pagination"]["totalPages"] or (
+            since is not None and page_days and min(page_days) < since - semo.LISTING_MARGIN
+        )
+        if done:
+            table = pd.DataFrame(rows, columns=["name", "day", "published_utc"])
+            return table.sort_values("published_utc", ignore_index=True)
         page += 1
 
 
@@ -96,7 +103,7 @@ def saved(data_dir: Path = storage.DATA_DIR) -> set[pd.Timestamp]:
 def fetch_and_save(start: date, end: date, data_dir: Path = storage.DATA_DIR) -> int:
     """Download and save every version for trading days `start` to `end` that isn't
     saved yet. Returns how many versions were added."""
-    listed = list_publications()
+    listed = list_publications(since=start)
     wanted = listed[(listed["day"] >= start) & (listed["day"] <= end)]
     have = saved(data_dir)
     new = wanted[~wanted["published_utc"].isin(have)]

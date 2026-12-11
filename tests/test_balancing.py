@@ -109,7 +109,7 @@ def test_saving_twice_changes_nothing(tmp_path):
 def test_fetch_asks_semo_for_the_right_report(monkeypatch):
     asked_for = []
 
-    def fake_list_files(files):
+    def fake_list_files(files, since=None):
         asked_for.append(files)
         return {date(2026, 11, 3): "PUB_DailyMeterDataD1_202611051336.xml"}
 
@@ -193,7 +193,7 @@ def test_the_four_day_version_reads_the_same_columns_from_its_own_files():
 
 def test_days_too_recent_for_a_report_are_not_called_missing(monkeypatch, capsys):
     today = date.today()
-    monkeypatch.setattr(semo, "list_files", lambda files: {})
+    monkeypatch.setattr(semo, "list_files", lambda files, since=None: {})
     semo.fetch(today - timedelta(days=6), today - timedelta(days=1), lag_days=4)
     warned = capsys.readouterr().out.count("warning")
     assert warned == 2  # only the days more than four days back

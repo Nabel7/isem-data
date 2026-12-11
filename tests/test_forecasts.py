@@ -40,7 +40,7 @@ def test_versions_already_saved_are_not_downloaded_again(monkeypatch, tmp_path):
     monkeypatch.setattr(
         forecasts,
         "list_publications",
-        lambda: listing(
+        lambda since=None: listing(
             ("a.xml", date(2026, 11, 8), "2026-11-08 06:15:01"),
             ("b.xml", date(2026, 11, 9), "2026-11-09 06:15:01"),  # outside the dates asked for
         ),
@@ -63,3 +63,48 @@ def test_versions_already_saved_are_not_downloaded_again(monkeypatch, tmp_path):
 
 def test_load_with_nothing_saved_gives_an_empty_table(tmp_path):
     assert list(forecasts.load(tmp_path).columns) == forecasts.COLUMNS
+
+
+def test_list_publications_reads_newest_first_and_returns_oldest_first(monkeypatch):
+    from isem_data import web
+
+    def page(items, total):
+        return {
+            "items": [
+                {"ResourceName": n, "Date": f"{d}T00:00:00", "PublishTime": p} for n, d, p in items
+            ],
+            "pagination": {"totalPages": total},
+        }
+
+    pages = {
+        1: page(
+            [
+                ("c.xml", "2026-12-10", "2026-12-09T18:14:00"),
+                ("b.xml", "2026-12-09", "2026-12-08T18:14:00"),
+            ],
+            3,
+        ),
+        2: page([("a.xml", "2026-11-20", "2026-11-19T18:14:00")], 3),
+    }
+    asked = []
+
+    class Answer:
+        status_code = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.body
+
+    def fake_get(url, params, timeout):
+        asked.append(params["page"])
+        return Answer(pages[params["page"]])
+
+    monkeypatch.setattr(web.requests, "get", fake_get)
+    table = forecasts.list_publications(since=date(2026, 12, 8))
+    assert asked == [1, 2]
+    assert list(table["name"]) == ["a.xml", "b.xml", "c.xml"]
