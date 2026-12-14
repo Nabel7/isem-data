@@ -134,3 +134,17 @@ def test_a_dashboard_error_is_filled_from_entsoe_too(tmp_path, monkeypatch):
     monkeypatch.setattr(entsoe_actual_wind, "fetch", entsoe_day(1000, 200))
     summary = cli.download("wind", DAY, DAY, tmp_path)
     assert "96 wind reading(s) from ENTSO-E" in summary
+
+
+def test_readings_already_saved_are_never_replaced(tmp_path, monkeypatch):
+    from isem_data import storage
+
+    storage.save(dashboard("ALL", 12, value=999.0), "wind", data_dir=tmp_path)  # EirGrid, earlier
+    monkeypatch.setattr(
+        eirgrid, "fetch", lambda dataset, start, end: pd.DataFrame(columns=eirgrid.COLUMNS)
+    )
+    monkeypatch.setattr(entsoe_actual_wind, "fetch", entsoe_day(1000, 200))
+    summary = cli.download("wind", DAY, DAY, tmp_path)
+    assert "48 wind reading(s) from ENTSO-E" in summary
+    saved = storage.load("wind", tmp_path).sort_values("timestamp_utc")
+    assert (saved["value"].iloc[:48] == 999).all() and (saved["value"].iloc[48:] == 1200).all()

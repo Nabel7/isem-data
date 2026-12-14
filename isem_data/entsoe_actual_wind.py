@@ -113,7 +113,7 @@ def fetch(start: date, end: date, token: str | None = None) -> pd.DataFrame:
         raise entsoe.EntsoeError(entsoe.scrub(message, token)) from None
 
 
-def fill(df: pd.DataFrame, start: date, end: date, regions: list[str], backup=None):
+def fill(df: pd.DataFrame, start: date, end: date, regions: list[str], saved=None, backup=None):
     """Fill the wind readings missing from the dashboard's `df` with ENTSO-E's.
 
     `regions` are the dashboard's: "ALL" (the whole island: ENTSO-E's Ireland plus
@@ -123,7 +123,10 @@ def fill(df: pd.DataFrame, start: date, end: date, regions: list[str], backup=No
     """
     first, last = window(start, end)
     expected = pd.date_range(first, last, freq=QUARTER, inclusive="left")
-    have = df.loc[df["series"] == SERIES, ["timestamp_utc", "region"]]
+    # Readings already saved count as had: the backup only fills what nobody has, so it
+    # never replaces an earlier day's EirGrid readings when the dashboard fails later.
+    known = df if saved is None or saved.empty else pd.concat([df, saved], ignore_index=True)
+    have = known.loc[known["series"] == SERIES, ["timestamp_utc", "region"]]
     missing = {
         region: expected.difference(
             pd.DatetimeIndex(have.loc[have["region"] == region, "timestamp_utc"])
