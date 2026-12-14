@@ -75,7 +75,9 @@ def fetch_rows(dataset: str, start: date, end: date, region: str = "ALL") -> lis
     for wait in [*RETRY_WAITS, None]:
         _pace()
         response = web.get(API_URL, params=params, timeout=30)  # raises if the server says no
-        rows = response.json()["Rows"]
+        # When a feed is down the dashboard answers {"error": "Upstream unavailable"}
+        # (its wind feed, from 11 Dec 2026): no rows, like an answer that's empty.
+        rows = response.json().get("Rows") or []
         if rows or wait is None:
             return rows
         time.sleep(wait)
