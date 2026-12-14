@@ -26,7 +26,17 @@ import traceback
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import balancing, eirgrid, entsoe, entsoe_wind, forecasts, locations, semo, storage
+from . import (
+    balancing,
+    eirgrid,
+    entsoe,
+    entsoe_actual_wind,
+    entsoe_wind,
+    forecasts,
+    locations,
+    semo,
+    storage,
+)
 
 # Every dataset the command can download: EirGrid's, SEMO's day-ahead prices and
 # company orders (both read from the same SEMO files), and SEMO's per-unit
@@ -156,13 +166,35 @@ def download(dataset: str, start: date, end: date, data_dir: Path) -> str:
         key = report["key"]
     else:
         df = eirgrid.fetch(dataset, start, end)
+    backup_note = ""
+    if dataset in WIND_BACKUP:
+        df, backup_note = wind_backup(df, start, end, WIND_BACKUP[dataset])
     if df.empty:
         # Every dated dataset has data for every day, so nothing at all for the range
         # means the source failed quietly. Count it as a failure, so status.json and the
         # daily script's notification say so, rather than as a download of 0 rows.
         raise NoData(f"no rows at all for {start} to {end}")
     path = storage.save(df, dataset, data_dir=data_dir, key=key)
-    return f"{len(df)} rows for {start} to {end} -> {path}"
+    return f"{len(df)} rows for {start} to {end} -> {path}{backup_note}"
+
+
+# EirGrid's wind datasets and their regions: readings the dashboard leaves out are filled
+# from ENTSO-E's actual wind (entsoe_actual_wind.py).
+WIND_BACKUP = {"wind": ["ALL"], "wind_regions": ["ROI", "NI"]}
+
+
+def wind_backup(df, start: date, end: date, regions: list[str]):
+    """Fill missing wind readings from ENTSO-E. If ENTSO-E can't be reached, the dashboard's
+    readings stand as they are, with a warning: the backup never makes a download fail."""
+    try:
+        df, filled = entsoe_actual_wind.fill(df, start, end, regions)
+    except Exception as error:  # ENTSO-E down, or no token on this machine
+        print(f"warning: ENTSO-E wind backup unavailable: {error}")
+        return df, ""
+    if not filled:
+        return df, ""
+    print(f"note: {filled} wind reading(s) missing from EirGrid filled from ENTSO-E")
+    return df, f" ({filled} wind reading(s) from ENTSO-E)"
 
 
 if __name__ == "__main__":
