@@ -170,7 +170,7 @@ def download(dataset: str, start: date, end: date, data_dir: Path) -> str:
         df = eirgrid.fetch(dataset, start, end)
     backup_note = ""
     if dataset in WIND_BACKUP:
-        df, backup_note = wind_backup(df, start, end, WIND_BACKUP[dataset])
+        df, backup_note = wind_backup(df, start, end, WIND_BACKUP[dataset], dataset, data_dir)
     if df.empty:
         # Every dated dataset has data for every day, so nothing at all for the range
         # means the source failed quietly. Count it as a failure, so status.json and the
@@ -197,11 +197,13 @@ def dashboard_wind(dataset: str, start: date, end: date):
         return pd.DataFrame(columns=eirgrid.COLUMNS)
 
 
-def wind_backup(df, start: date, end: date, regions: list[str]):
+def wind_backup(df, start: date, end: date, regions: list[str], dataset: str, data_dir: Path):
     """Fill missing wind readings from ENTSO-E. If ENTSO-E can't be reached, the dashboard's
     readings stand as they are, with a warning: the backup never makes a download fail."""
     try:
-        df, filled = entsoe_actual_wind.fill(df, start, end, regions)
+        path = data_dir / f"{dataset}.parquet"
+        saved = storage.load(dataset, data_dir) if path.exists() else None
+        df, filled = entsoe_actual_wind.fill(df, start, end, regions, saved=saved)
     except Exception as error:  # ENTSO-E down, or no token on this machine
         print(f"warning: ENTSO-E wind backup unavailable: {error}")
         return df, ""
