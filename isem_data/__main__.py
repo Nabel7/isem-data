@@ -26,6 +26,8 @@ import traceback
 from datetime import date, timedelta
 from pathlib import Path
 
+import pandas as pd
+
 from . import (
     balancing,
     eirgrid,
@@ -142,8 +144,8 @@ def download(dataset: str, start: date, end: date, data_dir: Path) -> str:
         path = storage.save(df, dataset, data_dir=data_dir, key=key)
         return f"{len(df)} rows -> {path}"
     key = storage.KEY
-    if dataset == "wind_regions":
-        df = eirgrid.fetch_wind_regions(start, end)
+    if dataset in WIND_BACKUP:
+        df = dashboard_wind(dataset, start, end)
     elif dataset == "prices":
         df = semo.fetch(start, end)
     elif dataset == entsoe.DATASET:
@@ -181,6 +183,18 @@ def download(dataset: str, start: date, end: date, data_dir: Path) -> str:
 # EirGrid's wind datasets and their regions: readings the dashboard leaves out are filled
 # from ENTSO-E's actual wind (entsoe_actual_wind.py).
 WIND_BACKUP = {"wind": ["ALL"], "wind_regions": ["ROI", "NI"]}
+
+
+def dashboard_wind(dataset: str, start: date, end: date):
+    """EirGrid's wind, or an empty table if the dashboard fails outright (it has answered
+    "502 Bad Gateway" as well as "Upstream unavailable"), so the ENTSO-E backup can step in."""
+    try:
+        if dataset == "wind_regions":
+            return eirgrid.fetch_wind_regions(start, end)
+        return eirgrid.fetch(dataset, start, end)
+    except Exception as error:
+        print(f"warning: EirGrid's {dataset} failed ({type(error).__name__}: {error})")
+        return pd.DataFrame(columns=eirgrid.COLUMNS)
 
 
 def wind_backup(df, start: date, end: date, regions: list[str]):

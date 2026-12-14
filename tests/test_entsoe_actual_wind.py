@@ -124,3 +124,13 @@ def test_an_upstream_unavailable_answer_counts_as_no_rows(monkeypatch):
     monkeypatch.setattr(eirgrid, "RETRY_WAITS", [])
     monkeypatch.setattr(eirgrid, "MIN_GAP", 0)
     assert eirgrid.fetch_rows("wind", DAY, DAY) == []
+
+
+def test_a_dashboard_error_is_filled_from_entsoe_too(tmp_path, monkeypatch):
+    def bad_gateway(dataset, start, end):
+        raise RuntimeError("502 Server Error: Bad Gateway")
+
+    monkeypatch.setattr(eirgrid, "fetch", bad_gateway)
+    monkeypatch.setattr(entsoe_actual_wind, "fetch", entsoe_day(1000, 200))
+    summary = cli.download("wind", DAY, DAY, tmp_path)
+    assert "96 wind reading(s) from ENTSO-E" in summary
