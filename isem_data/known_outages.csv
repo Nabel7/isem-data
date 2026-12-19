@@ -1,0 +1,9 @@
+# Sources that have stopped publishing for a while, through no fault of ours.
+# checks.freshness warns instead of failing for a dataset listed here, until the `until`
+# day (inclusive). After that it fails again, so an entry that's forgotten can't hide a
+# real problem for long: extend `until` if the outage is still going on.
+#
+# Add a row only after confirming the source itself has nothing newer (not just that
+# our download failed). Say what you checked in the note. Remove the row once it's back.
+dataset,until,note
+entsoe_prices,2026-12-31,ENTSO-E has no SEM day-ahead prices after 16 Dec 2026 (asked the API directly on 18 and 19 Dec); the live forecast falls back to D-2 prices (isem-forecast #15)
