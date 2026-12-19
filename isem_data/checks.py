@@ -10,7 +10,8 @@ problem within a day or two, not weeks later.
 
 - `freshness` fails when a dataset's newest day is older than usual. It catches a
   source that has stopped updating, whatever the reason (empty answers, as from EirGrid
-  on 13 Nov 2026, a renamed file, or the job not running), from the second day.
+  on 13 Nov 2026, a renamed file, or the job not running), from the second day. A
+  dataset listed in known_outages.csv only warns, until the day given there.
 - `missing_days` fails when a day has no data and isn't in known_gaps.csv. It would
   have caught 27 Oct 2026, when SEMO never published its next-day reports (PR #16).
 - `stuck_switches` fails when most farms count as held down on a day with almost no
@@ -54,6 +55,7 @@ from . import balancing, dispatch_down, storage
 LOCAL_TIME = "Europe/Dublin"
 CHECKS_FILE = "checks.json"
 KNOWN_GAPS = Path(__file__).with_name("known_gaps.csv")
+KNOWN_OUTAGES = Path(__file__).with_name("known_outages.csv")
 
 # How many days behind today each dataset's newest day normally is when the daily job
 # runs. EirGrid's readings and the day-ahead results are complete for yesterday; SEMO's
@@ -144,12 +146,22 @@ def days_without_data(days: set[str]) -> list[str]:
 # --- freshness ---------------------------------------------------------------------
 
 
-def freshness(newest: dict[str, str | None], today: date) -> Result:
+def read_known_outages(path: Path = KNOWN_OUTAGES) -> dict[str, date]:
+    """known_outages.csv: each listed dataset -> the last day its outage is accepted."""
+    table = pd.read_csv(path, comment="#", dtype=str).fillna("")
+    return {row.dataset: date.fromisoformat(row.until) for row in table.itertuples()}
+
+
+def freshness(
+    newest: dict[str, str | None], today: date, outages: dict[str, date] | None = None
+) -> Result:
     """Is each dataset's newest day as recent as it should be?
 
     `newest` maps each dataset to its newest Irish day (YYYY-MM-DD), or None when
-    there's no data for it at all."""
-    behind, late = {}, []
+    there's no data for it at all. `outages` (known_outages.csv) maps a dataset whose
+    source has stopped publishing to the last day that only warns."""
+    outages = outages or {}
+    behind, late, excused = {}, [], []
     for dataset, lag in EXPECTED_LAG_DAYS.items():
         day = newest.get(dataset)
         if day is None:
@@ -159,10 +171,16 @@ def freshness(newest: dict[str, str | None], today: date) -> Result:
         days = (today - date.fromisoformat(day)).days
         behind[dataset] = days
         if days > lag + SLACK_DAYS:
-            late.append(f"{dataset} (newest {day}, {days} days old; usually {lag})")
+            text = f"{dataset} (newest {day}, {days} days old; usually {lag})"
+            if dataset in outages and today <= outages[dataset]:
+                excused.append(f"{text}, known outage to {outages[dataset]}")
+            else:
+                late.append(text)
     details = {"today": today.isoformat(), "days_behind": behind}
     if late:
-        return Result("freshness", "fail", "Out of date: " + "; ".join(late), details)
+        return Result("freshness", "fail", "Out of date: " + "; ".join(late + excused), details)
+    if excused:
+        return Result("freshness", "warn", "Out of date: " + "; ".join(excused), details)
     n = len(EXPECTED_LAG_DAYS)
     return Result("freshness", "pass", f"All {n} datasets are up to date", details)
 
@@ -396,7 +414,9 @@ def run(data_dir: Path, today: date) -> list[Result]:
 
     attempt(
         "freshness",
-        lambda: freshness({d: newest_day(d, data_dir) for d in EXPECTED_LAG_DAYS}, today),
+        lambda: freshness(
+            {d: newest_day(d, data_dir) for d in EXPECTED_LAG_DAYS}, today, read_known_outages()
+        ),
     )
 
     loaded = {}

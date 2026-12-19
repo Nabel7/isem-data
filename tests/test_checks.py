@@ -48,6 +48,30 @@ def test_a_dataset_with_no_data_fails():
     assert "prices (no data)" in result.summary
 
 
+def test_a_known_outage_only_warns_until_its_end_day():
+    newest = up_to_date()
+    newest["entsoe_prices"] = "2026-11-14"
+    outages = {"entsoe_prices": date(2026, 11, 18)}
+    result = checks.freshness(newest, TODAY, outages)
+    assert result.status == "warn"
+    assert "known outage to 2026-11-18" in result.summary
+    assert checks.freshness(newest, date(2026, 11, 19), outages).status == "fail"
+
+
+def test_a_known_outage_does_not_excuse_another_dataset():
+    newest = up_to_date()
+    newest["entsoe_prices"] = "2026-11-14"
+    newest["demand"] = "2026-11-14"
+    result = checks.freshness(newest, TODAY, {"entsoe_prices": date(2026, 11, 30)})
+    assert result.status == "fail"
+    assert "demand" in result.summary
+
+
+def test_the_known_outages_file_reads():
+    outages = checks.read_known_outages()
+    assert all(isinstance(until, date) for until in outages.values())
+
+
 def test_newest_day_is_the_irish_day(tmp_path):
     # 23:30 UTC on 30 Jun is 00:30 on 1 Jul in Ireland (summer time).
     df = pd.DataFrame({"timestamp_utc": [pd.Timestamp("2026-06-30 23:30", tz="UTC")]})
