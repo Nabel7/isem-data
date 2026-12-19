@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- `metered_d5`: SEMO's meter data re-issued five days later, which fills in the false all-day zeros in the next-day file (`metered`). The dispatch down figures use it where it exists and the next-day file otherwise (`balancing.latest_metered`). Farm-days that still read zero all day with no D+5 to correct them are listed in `meta.json` (`meter_source.uncorrected_zero_days`), marked in `farm_daily.csv` (`uncorrected_zero`) and on farm pages, and the new `meter_zeros` check warns when D+5 is missing where it should be.
+- `python -m isem_data.backfill_meter_d5` loads D+5 meter files saved on disk into the archive (SEMO only keeps about 3 months online).
 - `python -m isem_data.checks` checks the archive after each daily download and writes `data/checks.json`: `freshness` (every dataset as recent as usual), `missing_days` (no day without data, apart from those in `isem_data/known_gaps.csv`) and `stuck_switches` (no day with most farms held down and almost no instructions, the sign of the 27-28 Oct 2026 gap). A failed check makes `scripts/daily_update.sh` end with `FAILED` and a notification.
 
 ### Changed

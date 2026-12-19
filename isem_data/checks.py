@@ -25,6 +25,9 @@ problem within a day or two, not weeks later.
   four days without a new instruction in the last four weeks, so the figures ended it
   (dispatch_down.SWITCH_LIMIT). It would have caught GU_408180, held down from 17 Oct
   2026 by one "on" with no "off".
+- `meter_zeros` warns when a farm read zero all day in SEMO's next-day meter data and the
+  five-days-later file (D5) that corrects such false zeros is missing for that day. Days
+  before the D5 files start (7 Sep to 16 Oct 2026) can't be corrected, and are only counted.
 - `entsoe_matches_semo` fails when ENTSO-E's hourly day-ahead price isn't the average
   of SEMO's two half-hours. The two are independent copies of the same auction result,
   so a mismatch means one of them was misread or later corrected.
@@ -74,8 +77,12 @@ EXPECTED_LAG_DAYS = {
     "metered": 2,
     "wind_unit_forecasts": 2,
     "dispatch_instructions_d4": 5,
+    "metered_d5": 6,
     "entsoe_prices": 0,
 }
+# The later re-issues of a report: a missing day only warns, as the next-day report covers it.
+LATER_VERSIONS = {"dispatch_instructions_d4", "metered_d5"}
+
 # One day late is allowed: a source publishing later than usual, or the job running
 # early. Two days late is a failure.
 SLACK_DAYS = 1
@@ -215,14 +222,15 @@ def missing_days(day_sets: dict[str, set[str]], known: pd.DataFrame) -> Result:
 
     `day_sets` maps each dataset to the Irish days it has data for. A missing day listed
     in `known` (known_gaps.csv) is accepted. A missing day in the four-day-later
-    instructions only warns, since the next-day version still covers it."""
+    instructions or the five-days-later meter data only warns, since the next-day version
+    still covers it."""
     accepted = set(zip(known["dataset"], known["day"], strict=True))
     new, warnings, known_seen = {}, {}, {}
     for dataset, days in day_sets.items():
         for day in days_without_data(days):
             if (dataset, day) in accepted:
                 known_seen.setdefault(dataset, []).append(day)
-            elif dataset == "dispatch_instructions_d4":
+            elif dataset in LATER_VERSIONS:
                 warnings.setdefault(dataset, []).append(day)
             else:
                 new.setdefault(dataset, []).append(day)
@@ -248,7 +256,8 @@ def missing_days(day_sets: dict[str, set[str]], known: pd.DataFrame) -> Result:
         return Result(
             "missing_days",
             "warn",
-            f"No four-day-later instructions for {listing(warnings)} (next-day version used)",
+            f"No later version (D+4 instructions, D+5 meter data) for {listing(warnings)}; "
+            "the next-day version is used",
             details,
         )
     n_known = sum(len(days) for days in known_seen.values())
@@ -373,6 +382,48 @@ def partial_days(farms: pd.DataFrame, known: pd.DataFrame) -> Result:
     return Result("partial_days", "pass", f"No partial days{note}", details)
 
 
+# A D5 file normally appears five days after its day; a week allows for a late one.
+D5_DUE_DAYS = 7
+
+
+def meter_zeros(farms: pd.DataFrame, today: date) -> Result:
+    """Farm-days that read zero all day and weren't corrected by the D5 meter data.
+
+    `farms` is dispatch_down.farm_half_hours's output on metered data from
+    balancing.latest_metered. Warns about days from the first D5 day on, more than a week
+    old: the D5 file should be there and isn't. Earlier days can't be corrected (SEMO's
+    D5 files only go back to 17 Oct 2026 for us) and are counted in the details."""
+    zeros = dispatch_down.suspect_zero_days(farms)
+    if "meter_source" in farms and (farms["meter_source"] == "D5").any():
+        first_d5 = irish_days_of(farms.loc[farms["meter_source"] == "D5", "timestamp_utc"]).min()
+    else:
+        first_d5 = None
+    due = (today - timedelta(days=D5_DUE_DAYS)).isoformat()
+    missed = (
+        zeros[(zeros["day"] >= first_d5) & (zeros["day"] <= due)] if first_d5 else zeros.iloc[:0]
+    )
+    details = {
+        "first_d5_day": first_d5,
+        "uncorrected_farm_days": int(len(zeros)),
+        "missed_d5": missed.to_dict("records"),
+    }
+    if len(missed):
+        days = ", ".join(sorted(set(missed["day"])))
+        return Result(
+            "meter_zeros",
+            "warn",
+            f"{len(missed)} farm-day(s) read zero all day and have no D5 meter data to "
+            f"correct them ({days}). Download metered_d5 again",
+            details,
+        )
+    return Result(
+        "meter_zeros",
+        "pass",
+        f"{len(zeros)} uncorrectable zero farm-day(s), none where D5 should exist",
+        details,
+    )
+
+
 def switches_left_on(instructions: pd.DataFrame, today: date) -> Result:
     """Switches the figures ended because no new instruction came for four days, in the
     last four weeks."""
@@ -443,29 +494,35 @@ def run(data_dir: Path, today: date) -> list[Result]:
         day_sets["dispatch_instructions_d4"] = irish_days(
             load("dispatch_instructions_d4")["timestamp_utc"]
         )
+        if (data_dir / "metered_d5.parquet").exists():
+            day_sets["metered_d5"] = irish_days(load("metered_d5")["timestamp_utc"])
         forecast_days = {path.stem for path in (data_dir / "wind_unit_forecasts").glob("*.parquet")}
         day_sets["wind_unit_forecasts"] = forecast_days
         return missing_days(day_sets, read_known_gaps())
 
     attempt("missing_days", check_missing_days)
 
+    def metered():
+        later_path = data_dir / "metered_d5.parquet"
+        later = load("metered_d5") if later_path.exists() else None
+        return balancing.latest_metered(load("metered"), later)
+
     def check_stuck_switches():
         used = instructions()
-        farms = dispatch_down.farm_half_hours(
-            load("availability"), load("metered"), used, load("units")
-        )
+        farms = dispatch_down.farm_half_hours(load("availability"), metered(), used, load("units"))
         return stuck_switches(farms, used)
 
     attempt("stuck_switches", check_stuck_switches)
 
     def farms_by_day():
         farms = dispatch_down.farm_half_hours(
-            load("availability"), load("metered"), instructions(), load("units")
+            load("availability"), metered(), instructions(), load("units")
         )
         return farms.assign(day=irish_days_of(farms["timestamp_utc"]))
 
     attempt("partial_days", lambda: partial_days(farms_by_day(), read_known_gaps()))
     attempt("switches_left_on", lambda: switches_left_on(instructions(), today))
+    attempt("meter_zeros", lambda: meter_zeros(farms_by_day(), today))
     attempt(
         "entsoe_matches_semo",
         lambda: entsoe_matches_semo(load("entsoe_prices"), load("prices")),

@@ -69,6 +69,7 @@ flowchart LR
 | `dispatch_instructions_d4` | the same instructions as re-issued four days later, which is more complete | SEMO report BM-037 (D+4) | per instruction |
 | `availability` | MW each unit could have produced | SEMO report BM-101 | 30 min |
 | `metered` | MWh each unit actually produced in each half-hour | SEMO report BM-086 | 30 min |
+| `metered_d5` | the same meter data re-issued five days later: fills in the false all-day zeros of `metered` (see below) | SEMO report BM-086 (D+5) | 30 min |
 | `units` | each unit's company, type, region and fuel (e.g. `WIND`) | SEMO report BM-091 | latest list |
 | `wind_unit_forecasts` | EirGrid's wind forecast for each unit, **every version as published** (see below) | SEMO report BM-012 | 15 min, ~4 versions a day |
 | `entsoe_prices` | `dam_price_eur_mwh` for region `SEM`, **including tomorrow's** (see below) | ENTSO-E Transparency Platform | 60 min |
@@ -136,6 +137,7 @@ Three SEMO reports show, for every unit, what it was told to do, what it could h
 | `dispatch_instructions` | `timestamp_utc` (when it takes effect), `issued_utc`, `participant`, `unit`, `instruction_code`, `combination_code`, `instruction_mw` |
 | `availability` | `timestamp_utc`, `participant`, `unit`, `availability_mw` |
 | `metered` | `timestamp_utc`, `participant`, `unit`, `unit_type`, `region`, `metered_mwh` |
+| `metered_d5` | the same columns as `metered` |
 | `units` | `trade_date`, `participant`, `company`, `unit`, `unit_type`, `region`, `fuel_type` (one row per unit, the latest seen) |
 
 Wind farm instructions have `instruction_code` `WIND`, and `combination_code` gives the reason: `LOCL` constraint on (the local grid can't carry the power), `LCLO` constraint lifted, `CURL` curtailment on (too much wind for the whole island), `CRLO` curtailment lifted. Units are anonymised codes like `GU_407510`, not wind farm names, but `units` says which company owns each one and its fuel type, so `fuel_type == "WIND"` picks out the wind farms.
@@ -149,6 +151,26 @@ python -m isem_data --datasets dispatch_instructions availability metered units 
 ```
 
 The metered and availability files appear about two days after the trading day. Each is roughly 17,000 rows a day.
+
+### The meter data's false zeros (D+1 against D+5)
+
+SEMO's next-day meter file (`metered`, D+1) has false all-day zeros: farms reading zero from midnight to midnight. Five days later SEMO re-issues the file (`metered_d5`, D+5) with the readings filled in. Of 92 zero days we could check, 90 were false. Island totals barely move, but 24 of about 200 wind farms move by more than 2 percentage points.
+
+`balancing.latest_metered(metered, metered_d5)` uses D+5 for every half-hour it has and D+1 for the rest, and adds a `meter_source` column ("D5" or "D1"). The tracker export does this for you, and says what it could not correct:
+
+- `meta.json` has `meter_source`: `d5_first_day`, `d5_last_day`, `d1_only_days` and `uncorrected_zero_days`, the farm-days that read zero all day from D+1 with no D+5 to correct them. Don't quote figures for those farm-days.
+- `farm_daily.csv` has `meter_source` and `uncorrected_zero` columns; farm pages have `uncorrected_zero_days`.
+- The daily check `meter_zeros` warns when such a day should have had a D+5 file but didn't.
+
+SEMO keeps D+5 files online for about 3 months only. D+5 files saved earlier can be loaded into an archive with:
+
+```bash
+python -m isem_data.backfill_meter_d5 --data-dir data --dry-run   # read the files, save nothing
+python -m isem_data.backfill_meter_d5 --data-dir data             # from ~/Developer/semo-meter-corrections
+python -m isem_data.backfill_meter_d5 --folder ~/elsewhere --data-dir data
+```
+
+Running it twice changes nothing. Days SEMO no longer has and nobody saved (7 Sep to 16 Oct 2026) stay uncorrected and flagged.
 
 ### Calculating dispatch-down
 
