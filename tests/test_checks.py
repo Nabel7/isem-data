@@ -173,6 +173,7 @@ def test_a_check_that_cannot_run_fails_and_the_others_still_run(tmp_path):
         "stuck_switches",
         "partial_days",
         "switches_left_on",
+        "meter_zeros",
         "entsoe_matches_semo",
     ]
     assert all(r.status == "fail" for r in results)

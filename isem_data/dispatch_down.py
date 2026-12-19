@@ -89,6 +89,12 @@ COLUMNS = [
     "lost_mwh",
 ]
 
+# Added by balancing.latest_metered: "D5" or "D1" for each half-hour.
+METER_SOURCE = ["meter_source"]
+# A farm-day with at least this many half-hours (a short, clock-change day has 46)
+# all reading zero counts as a zero day.
+ZERO_DAY_HALF_HOURS = 46
+
 HALF_HOUR = pd.Timedelta(minutes=30)
 # A switch with no new instruction for this long is taken to be off (see the top).
 SWITCH_LIMIT = pd.Timedelta(days=4)
@@ -167,8 +173,10 @@ def farm_half_hours(
     if start is None:
         start = instructions["timestamp_utc"].min().ceil("D")
 
+    # Which version of the meter data each half-hour came from, if the table says.
+    extra = [c for c in METER_SOURCE if c in metered]
     farms = availability[availability["unit"].isin(wind_units(units))].merge(
-        metered[["timestamp_utc", "unit", "metered_mwh", "region"]],
+        metered[["timestamp_utc", "unit", "metered_mwh", "region", *extra]],
         on=["timestamp_utc", "unit"],
     )
     farms = farms[farms["timestamp_utc"] >= start]
@@ -217,7 +225,34 @@ def farm_half_hours(
     farms["lost_mwh"] = gap_mw.where(farms["reason"] != "none", 0.0) * 0.5
 
     farms = farms.sort_values(["timestamp_utc", "unit"]).reset_index(drop=True)
-    return farms[COLUMNS]
+    return farms[[*COLUMNS, *extra]]
+
+
+def suspect_zero_days(farms: pd.DataFrame) -> pd.DataFrame:
+    """Farm-days that read zero all day although the farm declared availability: unit, day.
+
+    SEMO's next-day (D+1) meter data has false all-day zeros; the five-days-later (D+5)
+    file fills them in (see balancing.latest_metered). Only days still taken from D+1
+    are returned: they can't be corrected, so the figures shouldn't be quoted for them.
+    A farm that really was off all day also declares no availability, so isn't listed.
+
+    `farms` is farm_half_hours's output (with `meter_source`); without that column
+    nothing is known to be from D+1 and the table is empty."""
+    empty = pd.DataFrame({"unit": pd.Series(dtype=str), "day": pd.Series(dtype=str)})
+    if "meter_source" not in farms or farms.empty:
+        return empty
+    local = farms["timestamp_utc"].dt.tz_convert(LOCAL_TIME)
+    days = farms.assign(day=local.dt.strftime("%Y-%m-%d"))
+    days = days[days["meter_source"] == "D1"]
+    per = days.groupby(["unit", "day"]).agg(
+        n=("output_mw", "size"),
+        metered=("output_mw", "sum"),
+        availability=("availability_mw", "sum"),
+    )
+    found = per[
+        (per["n"] >= ZERO_DAY_HALF_HOURS) & (per["metered"] == 0) & (per["availability"] > 0)
+    ]
+    return found.reset_index()[["unit", "day"]].sort_values(["day", "unit"]).reset_index(drop=True)
 
 
 def switches_left_on(instructions: pd.DataFrame, until: pd.Timestamp | None = None) -> pd.DataFrame:

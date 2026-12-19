@@ -293,6 +293,7 @@ def farm_pages(
     `farms` is the half-hours with local dates; `table` is farm_list's output with
     farm_groups's columns; `places` is farm_locations's output, if there is one."""
     farms = farms.merge(table[["unit", "farm_id"]], on="unit")
+    zero_days = uncorrected_zero_days(farms).merge(table[["unit", "farm_id"]], on="unit")
     local = farms["timestamp_utc"].dt.tz_convert(LOCAL_TIME)
     farms = farms.assign(hour=local.dt.hour)
     daily = sums(farms, ["farm_id", "day"])
@@ -333,6 +334,9 @@ def farm_pages(
                 page["lat"], page["lon"] = float(spot["lat"]), float(spot["lon"])
                 if pd.notna(spot["capacity_mw"]):
                     page["capacity_mw"] = float(spot["capacity_mw"])
+        if "meter_source" in farms:
+            zeros = zero_days[zero_days["farm_id"] == farm_id]
+            page["uncorrected_zero_days"] = sorted(set(zeros["day"]))
         page["monthly"] = part(monthly, farm_id)
         page["daily"] = part(daily, farm_id)
         page["hours"] = part(hours, farm_id)
@@ -346,7 +350,20 @@ def farm_monthly(farms: pd.DataFrame) -> pd.DataFrame:
 
 
 def farm_daily(farms: pd.DataFrame) -> pd.DataFrame:
-    return sums(farms, ["unit", "day"])
+    """Per farm and day. With meter sources known, also `meter_source` ("D5" if the day
+    is from the corrected file, else "D1") and `uncorrected_zero` (true for a day that
+    read zero all day with no D5 to correct it)."""
+    table = sums(farms, ["unit", "day"])
+    if "meter_source" not in farms:
+        return table
+    source = farms.groupby(["unit", "day"])["meter_source"].agg(
+        lambda s: "D5" if (s == "D5").all() else "D1"
+    )
+    table = table.join(source, on=["unit", "day"])
+    zeros = uncorrected_zero_days(farms).assign(uncorrected_zero=True)
+    table = table.merge(zeros, on=["unit", "day"], how="left")
+    table["uncorrected_zero"] = table["uncorrected_zero"].eq(True)
+    return table
 
 
 UNIT_ALIASES = Path(__file__).with_name("unit_aliases.csv")
@@ -390,17 +407,49 @@ def missing_days(farms: pd.DataFrame) -> list[str]:
     return [day.strftime("%Y-%m-%d") for day in expected.difference(days)]
 
 
+def uncorrected_zero_days(farms: pd.DataFrame) -> pd.DataFrame:
+    """Farm-days (unit, day) that read zero all day in SEMO's next-day meter data and have
+    no five-days-later file to correct them: not to be quoted. See
+    dispatch_down.suspect_zero_days."""
+    return dispatch_down.suspect_zero_days(farms)
+
+
+def meter_sources(farms: pd.DataFrame) -> dict:
+    """Which version of SEMO's meter data the figures use, day by day, for meta.json:
+    the days that use the five-days-later file (D5) at all, the days that only have the
+    next-day file (D1), and the zero farm-days that D5 would correct but isn't there.
+    Empty if the farms table doesn't say (no `meter_source` column)."""
+    if "meter_source" not in farms:
+        return {}
+    has_d5 = set(farms.loc[farms["meter_source"] == "D5", "day"])
+    d1_only = sorted(set(farms["day"]) - has_d5)
+    zeros = uncorrected_zero_days(farms)
+    return {
+        "d5_days": len(has_d5),
+        "d5_first_day": min(has_d5, default=None),
+        "d5_last_day": max(has_d5, default=None),
+        "d1_only_days": d1_only,
+        "uncorrected_zero_days": records(zeros),
+    }
+
+
 def meta(
     farms: pd.DataFrame, solar: set[str] | None = None, partial: list[str] | None = None
 ) -> dict:
     """The data's span and caveats. `partial` days (see partial_days) are left out of
-    `farms` and listed both on their own and with the missing days."""
+    `farms` and listed both on their own and with the missing days.
+
+    `meter_source` says which days use the corrected D5 meter data. Its
+    `uncorrected_zero_days` are farm-days that read zero all day in the next-day (D1)
+    file and have no D5 to correct them: false zeros, so leave them out of any
+    quote for that farm and day."""
     return {
         "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "first_day": farms["day"].min(),
         "last_day": farms["day"].max(),
         "missing_days": sorted(set(missing_days(farms)) | set(partial or [])),
         "partial_days": list(partial or []),
+        "meter_source": meter_sources(farms),
         "farms": int(farms["unit"].nunique()),
         "solar_units": len(solar or ()),
         "credit": CREDIT,
@@ -512,6 +561,13 @@ def main() -> None:
         print(
             "      units' output. Download with: python -m isem_data --datasets wind wind_regions"
         )
+    metered = storage.load("metered", data_dir)
+    if (data_dir / "metered_d5.parquet").exists():
+        metered = balancing.latest_metered(metered, storage.load("metered_d5", data_dir))
+    else:
+        print("note: no metered_d5 data; using the next-day meter data only, which has false")
+        print("      all-day zeros. Download it with: python -m isem_data --datasets metered_d5")
+        metered = balancing.latest_metered(metered, None)
     later = None
     if (data_dir / "dispatch_instructions_d4.parquet").exists():
         later = storage.load("dispatch_instructions_d4", data_dir)
@@ -522,7 +578,7 @@ def main() -> None:
     )
     files = build(
         storage.load("availability", data_dir),
-        storage.load("metered", data_dir),
+        metered,
         instructions,
         storage.load("units", data_dir),
         storage.load("prices", data_dir),
@@ -542,6 +598,11 @@ def main() -> None:
     if "farm_locations.csv" in files:
         placed = (files["farm_locations.csv"]["located_by"] != "").sum()
         print(f"{placed} of {info['farms']} farms placed on the map")
+    zeros = info["meter_source"].get("uncorrected_zero_days", [])
+    if zeros:
+        print(
+            f"warning: {len(zeros)} farm-day(s) read zero all day with no D5 file to correct them"
+        )
     if info["missing_days"]:
         print(f"warning: no data for {', '.join(info['missing_days'])}")
 

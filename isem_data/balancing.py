@@ -14,7 +14,8 @@ the power) or a curtailment (too much wind for the whole island).
 | `dispatch_instructions` | BM-037 Daily Dispatch Instructions (D+1) | instruction to a unit |
 | `dispatch_instructions_d4` | the same, re-issued four days later (D+4) | instruction to a unit |
 | `availability`          | BM-101 Average Outturn Availability      | unit and half-hour    |
-| `metered`               | BM-086 Daily Meter Data                  | unit and half-hour    |
+| `metered`               | BM-086 Daily Meter Data (D+1)            | unit and half-hour    |
+| `metered_d5`            | the same, re-issued five days later (D+5) | unit and half-hour    |
 | `units`                 | BM-091 Unit Data                         | unit                  |
 
 Each report is one XML file per trading day, with every row's data in its
@@ -46,6 +47,11 @@ The instructions come in two versions. D+1 is out the next day; D+4, four days l
 adds instructions the first version missed, and sometimes exists for a day D+1 never
 covered (27 Oct 2026), or the other way round (24-25 Oct 2026). latest_instructions
 puts the two together.
+
+The meter data comes in two versions too. D+1, the next day, has false all-day zeros:
+farms reading zero from midnight to midnight (90 of the 92 zero days we could check
+were false). D+5 fills them in. latest_metered uses D+5 where it exists and D+1 where
+not, and says which each row came from. See also dispatch_down.suspect_zero_days.
 
 SEMO only keeps these files online for about 2-3 months (much less than the
 day-ahead files), so the daily download is the only way to build up a history.
@@ -130,6 +136,13 @@ REPORTS["dispatch_instructions_d4"] = {
     "lag_days": 4,  # SEMO publishes it four days after the day it covers
 }
 
+# The five-days-later version of the meter data: same columns, different files.
+REPORTS["metered_d5"] = {
+    **REPORTS["metered"],
+    "files": "PUB_DailyMeterDataD5",
+    "lag_days": 5,  # SEMO publishes it five days after the day it covers
+}
+
 DATASETS = list(REPORTS)
 
 LOCAL_TIME = "Europe/Dublin"
@@ -152,6 +165,24 @@ def latest_instructions(next_day: pd.DataFrame, later: pd.DataFrame | None) -> p
     only_next_day = next_day[~local_day(next_day).isin(covered)]
     both = pd.concat([only_next_day, later], ignore_index=True)
     return both.sort_values(["timestamp_utc", "unit"]).reset_index(drop=True)
+
+
+def latest_metered(next_day: pd.DataFrame, later: pd.DataFrame | None) -> pd.DataFrame:
+    """One table of meter readings from the two versions SEMO publishes.
+
+    Every half-hour the five-days-later (D+5) version has is taken from it; the rest
+    (the newest five days, and any unit or day D+5 lacks) come from the next-day (D+1)
+    version. A new column `meter_source` says "D5" or "D1" for each row. `later` can be
+    None or empty, if it hasn't been downloaded."""
+    next_day = next_day.assign(meter_source="D1")
+    if later is None or later.empty:
+        return next_day
+    later = later.assign(meter_source="D5")
+    key = ["timestamp_utc", "unit"]
+    covered = pd.MultiIndex.from_frame(later[key])
+    rest = next_day[~pd.MultiIndex.from_frame(next_day[key]).isin(covered)]
+    both = pd.concat([rest, later], ignore_index=True)
+    return both.sort_values(key).reset_index(drop=True)
 
 
 TIMES = ["timestamp_utc", "issued_utc"]
