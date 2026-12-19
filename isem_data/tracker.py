@@ -408,7 +408,7 @@ def meta(
         "note": (
             "Estimates from public SEMO data, calibrated against EirGrid's official monthly "
             "figures. lost_value_eur is the day-ahead market value of the lost energy, "
-            "not the owners' loss. Independent; not affiliated with EirGrid, SONI or SEMO."
+            "not the owners' loss. Not affiliated with EirGrid, SONI or SEMO."
         ),
     }
 
