@@ -79,22 +79,38 @@ MEASURES = [
 ]
 
 
+# Hours (UTC) that are dark in Ireland all year, even at midsummer.
+DARK_HOURS_UTC = [22, 23, 0, 1, 2]
+# Half-hours after dark a unit needs before the test below can call it solar: 14 nights,
+# so a wind farm seen only over a calm spell isn't mistaken for one.
+MIN_DARK_HALF_HOURS = 14 * len(DARK_HOURS_UTC) * 2
+# Output a unit needs before it can be judged: a unit that has hardly run (a farm being
+# commissioned) makes nothing after dark whatever it is.
+MIN_SOLAR_TEST_MWH = 10.0
+
+
 def solar_units(farms: pd.DataFrame, names: pd.DataFrame | None = None) -> set[str]:
     """The units that are really solar farms, as SEMO lists those with fuel type WIND too.
 
-    A unit is solar if its name says so, or if it has no availability at night but some
-    around midday. Judged in UTC hours, which are near enough for this test."""
-    hours = farms["timestamp_utc"].dt.hour
-    night = (
-        farms[hours.isin([22, 23, 0, 1, 2, 3])].groupby("unit")["availability_mw"].quantile(0.99)
-    )
-    midday = farms[hours.isin([10, 11, 12, 13])].groupby("unit")["availability_mw"].mean()
-    dark_at_night = night[(night < 0.05) & (midday.reindex(night.index) > 0.5)].index
+    A unit is solar if its name says so, or if it never produces after dark: under 0.5% of
+    its output falls in hours that are dark all year, over at least 14 nights and 10 MWh
+    of output. A wind farm makes 15-20% of its output in those hours. (Testing for zero
+    availability at night missed a third of solar farms: many declare about 0.1 MW at
+    night.)"""
+    dark = farms["timestamp_utc"].dt.hour.isin(DARK_HOURS_UTC)
+    produced = farms.groupby("unit")["produced_mwh"].sum()
+    after_dark = farms[dark].groupby("unit")["produced_mwh"].sum().reindex(produced.index)
+    dark_half_hours = farms[dark].groupby("unit").size().reindex(produced.index)
+    never_after_dark = produced[
+        (produced >= MIN_SOLAR_TEST_MWH)
+        & (after_dark.fillna(0.0) <= 0.005 * produced)
+        & (dark_half_hours.fillna(0) >= MIN_DARK_HALF_HOURS)
+    ].index
     named = set()
     if names is not None:
         is_solar = names["semo_name"].str.contains("solar", case=False, na=False)
         named = set(names.loc[is_solar, "unit"]) & set(farms["unit"])
-    return set(dark_at_night) | named
+    return set(never_after_dark) | named
 
 
 def wind_generation(wind: pd.DataFrame, farms: pd.DataFrame) -> pd.DataFrame:

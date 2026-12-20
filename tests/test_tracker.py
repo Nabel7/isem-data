@@ -318,16 +318,42 @@ def test_farm_page_adds_up_its_units_and_keeps_recent_half_hours():
     assert set(recent["reason"][:i]) == {"?"}
 
 
-def test_a_unit_dark_at_night_or_named_solar_counts_as_solar():
+def nights(days, rows_for_hour):
+    """Farm rows for every half-hour of `days` days from 1 Nov 2026: rows_for_hour(hour)
+    gives (unit, MWh produced) pairs for that hour."""
     rows = []
-    for hour, wind_mw, sun_mw in [(0, 8.0, 0.0), (2, 9.0, 0.0), (11, 7.0, 5.0), (12, 6.0, 6.0)]:
-        time = f"2026-11-10 {hour:02d}:00"
-        for unit, mw in [("GU_WIND", wind_mw), ("GU_SUN", sun_mw), ("GU_NAMED", wind_mw)]:
-            rows.append({"timestamp_utc": time, "unit": unit, "availability_mw": mw})
-    farms = make_farms(rows)
+    for day in range(days):
+        for hour in range(24):
+            for minute in ("00", "30"):
+                time = f"2026-11-{day + 1:02d} {hour:02d}:{minute}"
+                for unit, mwh in rows_for_hour(hour):
+                    rows.append({"timestamp_utc": time, "unit": unit, "produced_mwh": mwh})
+    return make_farms(rows)
+
+
+def test_a_unit_that_never_produces_after_dark_or_is_named_solar_counts_as_solar():
+    def output(hour):
+        sun = 5.0 if 9 <= hour <= 15 else 0.0
+        # A solar farm that declares a little availability at night (the old test missed these)
+        # still makes nothing; a wind farm makes power day and night.
+        return [("GU_WIND", 8.0), ("GU_SUN", sun), ("GU_NAMED", 8.0), ("GU_OFF", 0.0)]
+
+    farms = nights(14, output)
     names = pd.DataFrame({"unit": ["GU_NAMED"], "semo_name": ["Named Solar Park"]})
     assert tracker.solar_units(farms) == {"GU_SUN"}
     assert tracker.solar_units(farms, names) == {"GU_SUN", "GU_NAMED"}
+
+
+def test_too_few_nights_too_little_output_or_some_output_after_dark_is_not_solar():
+    def output(hour):
+        day = 9 <= hour <= 15
+        # GU_TRICKLE makes 1% of its output after dark: more than solar ever does.
+        # GU_NEW has hardly run: 14 nights' output adds up to under 10 MWh.
+        return [("GU_CALM", 6.0 if day else 0.0), ("GU_TRICKLE", 5.0 if day else 0.07),
+                ("GU_NEW", 0.001 if day else 0.0)]  # fmt: skip
+
+    assert tracker.solar_units(nights(13, output)) == set()  # 13 nights: too few to judge
+    assert tracker.solar_units(nights(14, output)) == {"GU_CALM"}
 
 
 def make_wind(rows):
@@ -386,22 +412,24 @@ def test_percentages_use_all_wind_generation_when_given():
 
 
 def test_solar_farms_stay_out_of_the_island_figures_but_keep_a_farm_page(tmp_path):
-    day, night = half_hour("2026-11-10 12:00"), half_hour("2026-11-10 23:00")
-    times = [day, night]
+    # 14 days, every half-hour: GU_W makes 5 MWh day and night, GU_S only in daylight.
+    times = list(pd.date_range("2026-11-01", periods=14 * 48, freq="30min", tz="UTC"))
+    sun = [9 <= t.hour <= 15 for t in times]
     availability = pd.DataFrame(
-        {"timestamp_utc": times * 2, "unit": ["GU_W", "GU_W", "GU_S", "GU_S"],
-         "availability_mw": [20.0, 20.0, 20.0, 0.0]}
+        {"timestamp_utc": times * 2, "unit": ["GU_W"] * len(times) + ["GU_S"] * len(times),
+         "availability_mw": [20.0] * len(times) + [20.0 if s else 0.1 for s in sun]}
     )  # fmt: skip
     metered = pd.DataFrame(
-        {"timestamp_utc": times * 2, "unit": ["GU_W", "GU_W", "GU_S", "GU_S"],
-         "metered_mwh": [5.0, 10.0, 5.0, 0.0], "region": ["ROI"] * 4}
+        {"timestamp_utc": times * 2, "unit": ["GU_W"] * len(times) + ["GU_S"] * len(times),
+         "metered_mwh": [5.0] * len(times) + [5.0 if s else 0.0 for s in sun],
+         "region": ["ROI"] * 2 * len(times)}
     )  # fmt: skip
     files = tracker.build(
         availability=availability,
         metered=metered,
         instructions=pd.DataFrame(
             {
-                "timestamp_utc": [half_hour("2026-11-09 23:00")] * 2,
+                "timestamp_utc": [half_hour("2026-10-31 23:00")] * 2,
                 "unit": ["GU_W", "GU_S"],
                 "instruction_code": ["WIND", "WIND"],
                 "combination_code": ["CURL", "CURL"],
@@ -413,7 +441,7 @@ def test_solar_farms_stay_out_of_the_island_figures_but_keep_a_farm_page(tmp_pat
         prices=make_prices(),
     )
     island = files["monthly.csv"].set_index("region").loc["ALL"]
-    assert island["produced_mwh"] == 15.0  # GU_W only
+    assert island["produced_mwh"] == 5.0 * len(times)  # GU_W only
     assert files["meta.json"]["solar_units"] == 1
     farms = files["farms.csv"].set_index("unit")
     assert farms.loc["GU_S", "technology"] == "solar"
