@@ -17,6 +17,9 @@ python -m isem_data --datasets entsoe_prices --start 2025-11-07
                                                       # up to tomorrow (needs a token)
 python -m isem_data --datasets entsoe_wind_forecasts   # ENTSO-E's wind forecast, a few days
                                                       # ahead; each run keeps what changed
+python -m isem_data --datasets imbalance_prices --start 2026-12-06
+                                                      # SEMO's half-hourly imbalance prices
+                                                      # (~2 weeks online), up to now
 python -m isem_data --data-dir ~/grid-data            # save somewhere else
 """
 
@@ -35,6 +38,7 @@ from . import (
     entsoe_actual_wind,
     entsoe_wind,
     forecasts,
+    imbalance,
     locations,
     semo,
     storage,
@@ -53,6 +57,7 @@ DATASETS = [
     forecasts.DATASET,
     entsoe.DATASET,
     entsoe_wind.DATASET,
+    imbalance.DATASET,
 ]
 
 # Reference data that barely changes, so it's left out of the default (daily) run:
@@ -138,6 +143,18 @@ def download(dataset: str, start: date, end: date, data_dir: Path) -> str:
         end = entsoe_wind.default_end(end)
         added = entsoe_wind.fetch_and_save(start, end, data_dir=data_dir)
         return f"{added} new or changed hourly value(s) for {start} to {end}"
+    if dataset == imbalance.DATASET:
+        # One small file per half-hour; only those not saved yet are downloaded, and the
+        # range runs on to the current trading day (see imbalance.py).
+        end = imbalance.default_end(end)
+        df = imbalance.fetch(start, end, data_dir=data_dir)
+        if df.empty:
+            first = pd.Timestamp(start, tz="UTC") - pd.Timedelta(hours=2)
+            if not any(t >= first for t in imbalance.saved_times(data_dir)):
+                raise NoData(f"no imbalance prices at all for {start} to {end}")
+            return f"nothing new for {start} to {end}"
+        path = storage.save(df, dataset, data_dir=data_dir)
+        return f"{len(df)} rows for {start} to {end} -> {path}"
     if dataset in REFERENCE:
         fetch, key = REFERENCE[dataset]
         df = fetch()
