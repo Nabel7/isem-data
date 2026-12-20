@@ -1,7 +1,7 @@
 """Tests for the daily data checks, on small made-up tables."""
 
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pandas as pd
 
@@ -186,11 +186,93 @@ def test_instructions_of_other_kinds_dont_count():
     assert result.status == "fail"
 
 
+# --- wind forecast listing ---
+
+NOW = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)  # 06:15 is listed or 2h45 old
+
+
+def versions(*times):
+    return pd.DataFrame({"published_utc": [pd.Timestamp(t, tz="UTC") for t in times]})
+
+
+def normal_days(first="2026-12-17", last="2026-12-20", until_hour=6):
+    """Four versions a day, on every day up to the last one's 06:15."""
+    times = []
+    for day in pd.date_range(first, last):
+        for hour in (0, 6, 12, 18):
+            moment = day + pd.Timedelta(hours=hour, minutes=15)
+            if moment <= pd.Timestamp(last) + pd.Timedelta(hours=until_hour, minutes=15):
+                times.append(moment)
+    return versions(*times)
+
+
+def test_a_complete_listing_passes():
+    result = checks.wind_forecast_listing(normal_days(), NOW)
+    assert result.status == "pass"
+    assert [r["versions"] for r in result.details["days"]] == [4, 4, 4, 2]
+    assert result.details["newest_age_hours"] == 2.8
+
+
+def test_a_version_not_yet_due_is_not_missing():
+    # 02:00: the 00:15 version is 1h45 old and not listed yet. That's normal lag.
+    now = datetime(2026, 12, 20, 2, 0, tzinfo=timezone.utc)
+    listed = normal_days(until_hour=-6)  # nothing yet today
+    assert checks.wind_forecast_listing(listed, now).status == "pass"
+
+
+def test_a_version_a_few_hours_overdue_is_late_not_missing():
+    # 09:00: the 00:15 version is listed, the 06:15 one (2h45 old) isn't: still fine;
+    # at 10:00 it's 3h45 overdue, which is late.
+    now = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+    listed = normal_days(until_hour=0)
+    result = checks.wind_forecast_listing(listed, now)
+    assert result.status == "warn"
+    assert "late" in result.summary
+    assert "missing" not in result.summary
+    assert result.details["days"][-1]["late"] == 1
+
+
+def test_a_stalled_listing_is_missing_and_only_warns():
+    # The listing stopped after 16 Dec 18:15, as it did from 17 Dec 2026.
+    result = checks.wind_forecast_listing(
+        normal_days(first="2026-12-14", last="2026-12-16", until_hour=18), NOW
+    )
+    assert result.status == "warn"  # never "fail": a SEMO stall mustn't turn the run red
+    assert "missing" in result.summary
+    assert [r["versions"] for r in result.details["days"]] == [0, 0, 0, 0]
+    assert result.details["newest_age_hours"] > 60
+
+
+def test_a_day_with_fewer_versions_than_usual_is_flagged():
+    listed = normal_days()
+    listed = listed[listed["published_utc"] != pd.Timestamp("2026-12-18 12:15", tz="UTC")]
+    result = checks.wind_forecast_listing(listed, NOW)
+    assert result.status == "warn"
+    assert [r["missing"] for r in result.details["days"]] == [0, 1, 0, 0]
+
+
+def test_an_empty_listing_warns_with_no_age():
+    result = checks.wind_forecast_listing(versions(), NOW)
+    assert result.status == "warn"
+    assert result.details["newest_age_hours"] is None
+
+
+def test_a_listing_that_cannot_be_read_warns(tmp_path):
+    def broken(since):
+        raise ConnectionError("SEMO is down")
+
+    results = checks.run(tmp_path, TODAY, listing=broken, now=NOW)
+    listing = results[-1]
+    assert listing.status == "warn"
+    assert "Could not read SEMO's listing" in listing.summary
+
+
 # --- running and writing ---
 
 
 def test_a_check_that_cannot_run_fails_and_the_others_still_run(tmp_path):
-    results = checks.run(tmp_path, TODAY)  # an empty archive
+    # An empty archive; SEMO's listing is replaced so the test never goes online.
+    results = checks.run(tmp_path, TODAY, listing=lambda since: pd.DataFrame())
     assert [r.name for r in results] == [
         "freshness",
         "missing_days",
@@ -199,8 +281,11 @@ def test_a_check_that_cannot_run_fails_and_the_others_still_run(tmp_path):
         "switches_left_on",
         "meter_zeros",
         "entsoe_matches_semo",
+        "wind_forecast_listing",
     ]
-    assert all(r.status == "fail" for r in results)
+    # The archive checks can't run and fail; the listing check never fails the run.
+    assert all(r.status == "fail" for r in results[:-1])
+    assert results[-1].status != "fail"
     assert "Could not run" in results[1].summary
 
 
