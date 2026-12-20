@@ -235,7 +235,7 @@ python -m isem_data.tracker --out ../dispatch-down-tracker/src/dispatch-down/dat
 
 A farm page can cover several units: units matched to the same OpenStreetMap farm (phases such as Oweninny 1 and 2) share one. `farms.csv` says which page each unit is on (`farm_id`, `farm_name`). The farm pages are about 6 MB for two months; old ones are removed on each run.
 
-`monthly.csv` and `daily.csv` describe the island's wind power, so they leave out solar farms (SEMO lists them as wind; `solar_units` finds them by name, or by having no availability at night), and their `produced_mwh` is all wind generation from EirGrid's readings. The units in SEMO's reports make only about 85-88% of it, and using their output alone overstated the percentage by about 2 points. `units_produced_mwh` keeps what those units made. The farm tables use each farm's own metered output.
+`monthly.csv` and `daily.csv` describe the island's wind power, so they leave out solar farms (SEMO lists them as wind; `solar_units` finds them by name, or by their never producing after dark: 30 units from September to December 2026, about 1.4 GW), and their `produced_mwh` is all wind generation from EirGrid's readings. The units in SEMO's reports make only about 85-88% of it, and using their output alone overstated the percentage by about 2 points. `units_produced_mwh` keeps what those units made. The farm tables use each farm's own metered output.
 
 Each table has `produced_mwh`, `constraint_mwh`, `curtailment_mwh`, `lost_mwh`, `dispatch_down_pct`, `lost_value_eur`, `half_hours` and `held_down_half_hours`. Days and months are Irish clock time, as SEMO's trading days and EirGrid's monthly figures are. Two months of data is under 1 MB; `farm_daily.csv` is most of it.
 
