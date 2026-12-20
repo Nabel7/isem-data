@@ -1,5 +1,7 @@
 """Tests for saving and loading. `tmp_path` is a fresh empty folder pytest gives each test."""
 
+from datetime import datetime, timezone
+
 import pandas as pd
 import pytest
 
@@ -55,3 +57,23 @@ def test_saving_different_columns_into_an_old_file_stops_with_a_clear_error(tmp_
 
     with pytest.raises(ValueError, match="Delete .* and download again"):
         storage.save(table([2.0]), "wind", data_dir=tmp_path)
+
+
+def test_days_failing_counts_in_a_row_and_resets_after_a_good_download(tmp_path):
+    def at(day, hour=6):
+        return datetime(2026, 12, day, hour, tzinfo=timezone.utc)
+
+    storage.record_status("wind", tmp_path, result="ok", now=at(15))
+    storage.record_status("wind", tmp_path, error="NoData: x", now=at(16))
+    assert storage.read_status(tmp_path)["wind"]["days_failing"] == 1
+    storage.record_status("wind", tmp_path, error="NoData: x", now=at(16, 20))  # same day
+    assert storage.read_status(tmp_path)["wind"]["days_failing"] == 1
+    storage.record_status("wind", tmp_path, error="NoData: x", now=at(18))
+    entry = storage.read_status(tmp_path)["wind"]
+    assert (entry["days_failing"], entry["failing_since"]) == (3, "2026-12-16")
+    assert entry["last_success_utc"] == "2026-12-15T06:00:00Z"  # the last good one is kept
+    storage.record_status("wind", tmp_path, result="ok", now=at(19))
+    entry = storage.read_status(tmp_path)["wind"]
+    assert "days_failing" not in entry and "failing_since" not in entry
+    storage.record_status("wind", tmp_path, error="NoData: x", now=at(20))
+    assert storage.read_status(tmp_path)["wind"]["days_failing"] == 1

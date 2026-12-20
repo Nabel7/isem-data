@@ -6,7 +6,7 @@ keeps the column types (like timezone-aware timestamps) when you read it back.
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -59,17 +59,35 @@ def read_status(data_dir: Path = DATA_DIR) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def record_status(dataset: str, data_dir: Path = DATA_DIR, error: str | None = None, **details):
+def record_status(
+    dataset: str,
+    data_dir: Path = DATA_DIR,
+    error: str | None = None,
+    now: datetime | None = None,
+    **details,
+):
     """Note a dataset's latest download in status.json: when it last worked (with any
     `details`, such as the dates covered), or when and why it last failed. A failure
-    keeps the record of the last success, so the file shows how stale a dataset is."""
+    keeps the record of the last success, so the file shows how stale a dataset is.
+
+    A failure also counts the days the dataset has been failing in a row
+    (`failing_since`, `days_failing`: the first day counts as 1). A good download
+    clears both, so a one-day blip is easy to tell from a real outage."""
     status = read_status(data_dir)
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = now or datetime.now(timezone.utc)
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     entry = status.get(dataset, {})
     if error is None:
-        entry = {"last_success_utc": now, **details}
+        entry = {"last_success_utc": stamp, **details}
     else:
-        entry = {**entry, "last_failure_utc": now, "last_error": error}
+        since = date.fromisoformat(entry.get("failing_since") or stamp[:10])
+        entry = {
+            **entry,
+            "last_failure_utc": stamp,
+            "last_error": error,
+            "failing_since": since.isoformat(),
+            "days_failing": (now.date() - since).days + 1,
+        }
     status[dataset] = entry
     data_dir.mkdir(parents=True, exist_ok=True)
     unfinished = data_dir / (STATUS_FILE + ".tmp")

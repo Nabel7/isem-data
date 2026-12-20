@@ -28,6 +28,12 @@ problem within a day or two, not weeks later.
 - `meter_zeros` warns when a farm read zero all day in SEMO's next-day meter data and the
   five-days-later file (D5) that corrects such false zeros is missing for that day. Days
   before the D5 files start (7 Sep to 16 Oct 2026) can't be corrected, and are only counted.
+- `wind_forecast_listing` warns (never fails) when SEMO's per-farm wind forecast (BM-012)
+  lists fewer versions than it should for any of the last four days, or the newest one is
+  old. It separates a version SEMO is *late* listing (due 3 to 12 hours ago) from one
+  that is *missing* (due over 12 hours ago, as in the stalls of 20 to 23 Nov, 4 to 7 Dec
+  and from 17 Dec 2026). A stall is SEMO's, and ENTSO-E's forecast covers it, so it must
+  not turn the daily run red.
 - `entsoe_matches_semo` fails when ENTSO-E's hourly day-ahead price isn't the average
   of SEMO's two half-hours. The two are independent copies of the same auction result,
   so a mismatch means one of them was misread or later corrected.
@@ -53,7 +59,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import balancing, dispatch_down, storage
+from . import balancing, dispatch_down, forecasts, storage
 
 LOCAL_TIME = "Europe/Dublin"
 CHECKS_FILE = "checks.json"
@@ -449,10 +455,80 @@ def switches_left_on(instructions: pd.DataFrame, today: date) -> Result:
     )
 
 
+# --- SEMO's wind forecast listing ----------------------------------------------------
+
+LISTING_DAYS = 4  # how many days back (today included) the wind forecast listing is checked
+SLOT_HOURS = 6  # SEMO publishes about every six hours: 00:15, 06:15, 12:15, 18:15 UTC
+LISTING_LAG = timedelta(minutes=15)
+LATE_AFTER = timedelta(hours=3)  # a version not listed this long after its time is late
+MISSING_AFTER = timedelta(hours=12)  # ...and not listed this long after is called missing
+
+
+def wind_forecast_listing(listed: pd.DataFrame, now: datetime, days: int = LISTING_DAYS) -> Result:
+    """Count the wind forecast versions SEMO lists for each of the last `days` UTC days
+    against the four it normally publishes, and say how old the newest one is.
+
+    `listed` is forecasts.list_publications(): one row per version, with `published_utc`.
+    Each six-hour slot (00:15, 06:15, ...) that is due counts as listed if a version was
+    published in that slot. A slot that is 3 to 12 hours overdue is "late" (SEMO has
+    listed versions up to a day behind, so it may still appear); one over 12 hours
+    overdue is "missing". Both only warn: the stall is SEMO's, not ours.
+    """
+    today = now.date()
+    published = pd.to_datetime(listed["published_utc"], utc=True) if len(listed) else []
+    slots_listed = {(t.date(), t.hour // SLOT_HOURS) for t in published}
+    rows = []
+    for back in range(days - 1, -1, -1):
+        day = today - timedelta(days=back)
+        late = missing = count = 0
+        for slot in range(24 // SLOT_HOURS):
+            due = datetime.combine(day, datetime.min.time(), timezone.utc) + timedelta(
+                hours=slot * SLOT_HOURS
+            )
+            if (day, slot) in slots_listed:
+                count += 1
+            elif now - due - LISTING_LAG >= MISSING_AFTER:
+                missing += 1
+            elif now - due - LISTING_LAG >= LATE_AFTER:
+                late += 1
+        listed_today = [t for t in published if t.date() == day]
+        rows.append(
+            {
+                "day": day.isoformat(),
+                "versions": len(listed_today),
+                "slots_listed": count,
+                "late": late,
+                "missing": missing,
+            }
+        )
+    newest = max(published) if len(published) else None
+    age_hours = round((now - newest).total_seconds() / 3600, 1) if newest is not None else None
+    details = {
+        "days": rows,
+        "newest_published_utc": newest.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if newest is not None
+        else None,
+        "newest_age_hours": age_hours,
+    }
+    counts = ", ".join(f"{r['day'][5:]}: {r['versions']}" for r in rows)
+    age = f"newest {age_hours:g} h old" if age_hours is not None else "nothing listed"
+    missing = sum(r["missing"] for r in rows)
+    late = sum(r["late"] for r in rows)
+    if missing:
+        status, head = "warn", f"{missing} version(s) missing, not just late"
+    elif late:
+        status, head = "warn", f"{late} version(s) listed late (may still appear)"
+    else:
+        status, head = "pass", "All due versions listed"
+    return Result(
+        "wind_forecast_listing", status, f"{head}; {age}; versions per day {counts}", details
+    )
+
+
 # --- running them ------------------------------------------------------------------
 
 
-def run(data_dir: Path, today: date) -> list[Result]:
+def run(data_dir: Path, today: date, listing=None, now: datetime | None = None) -> list[Result]:
     """Run every check on the archive in `data_dir`. A check that can't run (a dataset
     file missing, say) fails with the reason, and the others still run."""
     results = []
@@ -527,6 +603,24 @@ def run(data_dir: Path, today: date) -> list[Result]:
         "entsoe_matches_semo",
         lambda: entsoe_matches_semo(load("entsoe_prices"), load("prices")),
     )
+
+    def check_wind_forecast_listing():
+        # Reads SEMO's listing, not the archive. Whatever goes wrong (SEMO down, say),
+        # it only warns: it must never turn the daily run red.
+        moment = now or datetime.now(timezone.utc)
+        try:
+            table = (listing or forecasts.list_publications)(
+                since=moment.date() - timedelta(days=LISTING_DAYS - 1)
+            )
+        except Exception as error:
+            return Result(
+                "wind_forecast_listing",
+                "warn",
+                f"Could not read SEMO's listing: {type(error).__name__}: {error}",
+            )
+        return wind_forecast_listing(table, moment)
+
+    attempt("wind_forecast_listing", check_wind_forecast_listing)
     return results
 
 
