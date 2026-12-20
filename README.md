@@ -72,6 +72,7 @@ flowchart LR
 | `metered_d5` | the same meter data re-issued five days later: fills in the false all-day zeros of `metered` (see below) | SEMO report BM-086 (D+5) | 30 min |
 | `units` | each unit's company, type, region and fuel (e.g. `WIND`) | SEMO report BM-091 | latest list |
 | `wind_unit_forecasts` | EirGrid's wind forecast for each unit, **every version as published** (see below) | SEMO report BM-012 | 15 min, ~4 versions a day |
+| `imbalance_prices` | the price every imbalance is settled at, and the net imbalance volume (positive: system short) | SEMO report BM-026 | 30 min |
 | `entsoe_prices` | `dam_price_eur_mwh` for region `SEM`, **including tomorrow's** (see below) | ENTSO-E Transparency Platform | 60 min |
 
 EirGrid values are for the whole island (Ireland and Northern Ireland), except `wind_regions`. Day-ahead prices and volumes are per bidding zone, `ROI` and `NI`.
